@@ -1,0 +1,99 @@
+import random
+import tkinter as tk
+
+OFFLINE_VERSES = [
+    ("Philippians 4:13", "I can do all things through Christ who strengthens me."),
+    ("Proverbs 3:5-6", "Trust in the Lord with all your heart and lean not on your own understanding."),
+    ("Psalm 23:1", "The Lord is my shepherd; I shall not want."),
+    ("Joshua 1:9", "Be strong and courageous. Do not be afraid; do not be discouraged, for the Lord your God will be with you wherever you go."),
+    ("Romans 8:28", "And we know that in all things God works for the good of those who love him.")
+]
+
+
+def offline_verse(current=""):
+    choices = [f'"{text}"\n— {ref}' for ref, text in OFFLINE_VERSES]
+    return random.choice([verse for verse in choices if verse != current] or choices)
+
+
+class FloatingVerse:
+    DEFAULT_WIDTH = 340
+    DEFAULT_HEIGHT = 130
+    DEFAULT_FONT_SIZE = 10
+    TEXT_MARGINS = (22, 30)
+
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("Floating Bible Verse")
+
+        # Keep window always on top and remove title bar borders
+        self.root.attributes("-topmost", True)
+        self.root.overrideredirect(True)
+        self.root.attributes("-alpha", 0.88)  # Slight transparency
+        self.root.configure(bg="#1e1e2e")
+
+        # Position in top-right corner
+        screen_w = self.root.winfo_screenwidth()
+        self.width = self.DEFAULT_WIDTH
+        self.height = self.DEFAULT_HEIGHT
+        self.root.geometry(f"+{screen_w - self.width - 20}+40")
+
+        # Verse label
+        self.label = tk.Label(
+            self.root,
+            text="",
+            fg="#cdd6f4",
+            bg="#1e1e2e",
+            font=("Sans", self.DEFAULT_FONT_SIZE),
+            wraplength=self.width - sum(self.TEXT_MARGINS),
+            justify="left",
+            borderwidth=0,
+            padx=0,
+            pady=10
+        )
+        self.label.pack(fill="both", expand=True, padx=self.TEXT_MARGINS)
+
+        self.close_button = tk.Button(
+            self.root, text="×", command=self.root.destroy, cursor="hand2",
+            font=("Sans", 14), relief="flat", borderwidth=0, highlightthickness=0,
+            fg="#cdd6f4", bg="#1e1e2e", activeforeground="#1e1e2e", activebackground="#f38ba8",
+        )
+        self.close_button.place(relx=1, x=-3, y=3, anchor="ne", width=24, height=24)
+
+        self.refresh_verse()
+
+        # Mouse interactions: Left-drag to move, Right-click for new verse, Double-click to close
+        self.label.bind("<ButtonPress-1>", self.start_move)
+        self.label.bind("<B1-Motion>", self.do_move)
+        self.label.bind("<Button-3>", lambda e: self.refresh_verse())
+        self.label.bind("<Double-Button-1>", lambda e: self.root.destroy())
+
+        # Auto-refresh every 60 minutes (3600000 ms)
+        self.root.after(3600000, self.auto_refresh)
+
+    def start_move(self, event):
+        self.x = event.x
+        self.y = event.y
+
+    def do_move(self, event):
+        x = self.root.winfo_x() + (event.x - self.x)
+        y = self.root.winfo_y() + (event.y - self.y)
+        self.root.geometry(f"+{x}+{y}")
+
+    def _fit_window(self, position=""):
+        # Keep the chosen size, growing vertically only when the verse needs it.
+        height = max(self.height, self.label.winfo_reqheight())
+        self.root.geometry(f"{self.width}x{height}{position}")
+
+    def refresh_verse(self):
+        self.label.config(text=offline_verse(self.label.cget("text")))
+        self._fit_window()
+
+    def auto_refresh(self):
+        self.refresh_verse()
+        self.root.after(3600000, self.auto_refresh)
+
+    def run(self):
+        self.root.mainloop()
+
+if __name__ == "__main__":
+    FloatingVerse().run()
