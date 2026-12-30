@@ -1,6 +1,7 @@
 import json
 import random
 import re
+import signal
 import tkinter as tk
 import urllib.request
 from http.client import HTTPException
@@ -318,7 +319,29 @@ class FloatingVerse:
         self.root.after(3600000, self.auto_refresh)
 
     def run(self):
-        self.root.mainloop()
+        stopping = False
+
+        def request_stop(signum, frame):
+            nonlocal stopping
+            stopping = True
+
+        def check_stop():
+            # Keep Tk responsive to terminal signals even when the widget is idle.
+            if stopping:
+                self.root.destroy()
+            else:
+                self.root.after(100, check_stop)
+
+        signals = [signal.SIGINT, signal.SIGTERM]
+        if hasattr(signal, "SIGHUP"):
+            signals.append(signal.SIGHUP)
+        previous = {sig: signal.signal(sig, request_stop) for sig in signals}
+        try:
+            check_stop()
+            self.root.mainloop()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 if __name__ == "__main__":
     FloatingVerse().run()
