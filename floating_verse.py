@@ -3,6 +3,7 @@ import random
 import tkinter as tk
 import urllib.request
 from http.client import HTTPException
+from math import sqrt
 from queue import Empty, SimpleQueue
 from threading import Thread
 
@@ -81,6 +82,21 @@ class FloatingVerse:
         )
         self.close_button.place(relx=1, x=-3, y=3, anchor="ne", width=24, height=24)
 
+        # The left grip lets the window grow even against the right screen edge.
+        for left in (True, False):
+            grip = tk.Canvas(
+                self.root, bg="#1e1e2e", highlightthickness=0,
+                cursor="bottom_left_corner" if left else "bottom_right_corner",
+            )
+            grip.place(relx=0 if left else 1, rely=1, anchor="sw" if left else "se",
+                       width=22, height=22)
+            for length in (4, 8, 12):
+                x = 5 if left else 17
+                grip.create_line(x, 17 - length, x + (length if left else -length), 17,
+                                 fill="#9399b2", width=2)
+            grip.bind("<ButtonPress-1>", lambda event, side=left: self.start_resize(event, side))
+            grip.bind("<B1-Motion>", self.do_resize)
+
         self.results = SimpleQueue()
         self.fetching = False
         self.refresh_verse()
@@ -102,6 +118,24 @@ class FloatingVerse:
         x = self.root.winfo_x() + (event.x - self.x)
         y = self.root.winfo_y() + (event.y - self.y)
         self.root.geometry(f"+{x}+{y}")
+
+    def start_resize(self, event, left):
+        self.resize_left = left
+        # Extra height for a long verse shouldn't increase the font on the next drag.
+        self.resize_origin = (event.x_root, event.y_root, self.root.winfo_x(),
+                              self.width, self.height)
+
+    def do_resize(self, event):
+        start_x, start_y, window_x, width, height = self.resize_origin
+        dx = event.x_root - start_x
+        self.width = max(200, width + (-dx if self.resize_left else dx))
+        self.height = max(80, height + event.y_root - start_y)
+        # Doubling both dimensions doubles the font; either axis can resize it.
+        scale = sqrt((self.width / self.DEFAULT_WIDTH) * (self.height / self.DEFAULT_HEIGHT))
+        font_size = max(8, min(48, round(self.DEFAULT_FONT_SIZE * scale)))
+        self.label.config(font=("Sans", font_size), wraplength=self.width - sum(self.TEXT_MARGINS))
+        x = window_x + width - self.width if self.resize_left else window_x
+        self._fit_window(f"+{x}+{self.root.winfo_y()}")
 
     def _fit_window(self, position=""):
         # Keep the chosen size, growing vertically only when the verse needs it.
