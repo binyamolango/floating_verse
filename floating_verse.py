@@ -1,13 +1,15 @@
 import json
 import random
+import re
 import tkinter as tk
 import urllib.request
 from http.client import HTTPException
 from math import sqrt
 from queue import Empty, SimpleQueue
 from threading import Thread
+from urllib.parse import quote
 
-VERSE_URL = "https://bible-api.com/data/web/random"
+API_URL = "https://bible-api.com/"
 
 # Fallback offline verses in case there is no internet connection
 OFFLINE_VERSES = [
@@ -24,17 +26,25 @@ def offline_verse(current=""):
     return random.choice([verse for verse in choices if verse != current] or choices)
 
 
-def get_verse():
+def get_verse(reference=""):
+    path = quote(reference, safe=":") if reference else "data/web/random"
     try:
-        with urllib.request.urlopen(VERSE_URL, timeout=4) as response:
-            verse = json.load(response)["random_verse"]
-        book = verse["book"].strip()
+        with urllib.request.urlopen(API_URL + path, timeout=4) as response:
+            data = json.load(response)
+        if reference:
+            verse = data
+            ref = verse["reference"].strip()
+        else:
+            verse = data["random_verse"]
+            book = verse["book"].strip()
+            chapter, number = int(verse["chapter"]), int(verse["verse"])
+            if not book or chapter < 1 or number < 1:
+                return None
+            ref = f"{book} {chapter}:{number}"
         text = " ".join(verse["text"].split())
-        chapter, number = int(verse["chapter"]), int(verse["verse"])
-        if book and text and chapter > 0 and number > 0:
-            return f'"{text}"\n— {book} {chapter}:{number}'
+        if ref and text:
+            return f'"{text}"\n— {ref}'
     except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
-        # Leave the local verse visible if the service is unreachable or malformed.
         return None
 
 
@@ -43,6 +53,7 @@ class FloatingVerse:
     DEFAULT_HEIGHT = 130
     DEFAULT_FONT_SIZE = 10
     TEXT_MARGINS = (22, 30)
+    FOOTER_HEIGHT = 28
 
     def __init__(self):
         self.root = tk.Tk()
@@ -73,7 +84,14 @@ class FloatingVerse:
             padx=0,
             pady=10
         )
-        self.label.pack(fill="both", expand=True, padx=self.TEXT_MARGINS)
+        self.label.pack(fill="both", expand=True, padx=self.TEXT_MARGINS,
+                        pady=(0, self.FOOTER_HEIGHT))
+        self.choose_button = tk.Button(
+            self.root, text="Choose verse", command=self.open_picker, cursor="hand2",
+            font=("Sans", 9), relief="flat", borderwidth=0, highlightthickness=0,
+            bg="#1e1e2e", fg="#89b4fa", activebackground="#313244", activeforeground="#cdd6f4",
+        )
+        self.choose_button.place(relx=0.5, rely=1, anchor="s", y=-3, height=25)
 
         self.close_button = tk.Button(
             self.root, text="×", command=self.root.destroy, cursor="hand2",
@@ -97,8 +115,9 @@ class FloatingVerse:
             grip.bind("<ButtonPress-1>", lambda event, side=left: self.start_resize(event, side))
             grip.bind("<B1-Motion>", self.do_resize)
 
-        self.results = SimpleQueue()
-        self.fetching = False
+        self.picker = None
+        self.pinned = False
+        self.pending = None
         self.refresh_verse()
 
         # Mouse interactions: Left-drag to move, Right-click for new verse, Double-click to close
@@ -139,39 +158,129 @@ class FloatingVerse:
 
     def _fit_window(self, position=""):
         # Keep the chosen size, growing vertically only when the verse needs it.
-        height = max(self.height, self.label.winfo_reqheight())
+        height = max(self.height, self.label.winfo_reqheight() + self.FOOTER_HEIGHT)
         self.root.geometry(f"{self.width}x{height}{position}")
 
+    def open_picker(self):
+        if self.picker is not None:
+            self.picker.lift()
+            self.entry.focus_set()
+            return
+
+        dialog = self.picker = tk.Toplevel(self.root)
+        dialog.title("Choose a verse")
+        dialog.attributes("-topmost", True)
+        dialog.resizable(False, False)
+        dialog.configure(bg="#1e1e2e", padx=16, pady=14)
+        dialog.protocol("WM_DELETE_WINDOW", self.close_picker)
+        dialog.bind("<Escape>", lambda event: self.close_picker())
+
+        def button(text, command):
+            return tk.Button(dialog, text=text, command=command, cursor="hand2",
+                             bg="#313244", fg="#cdd6f4", activebackground="#45475a",
+                             activeforeground="white", relief="flat", padx=10, pady=4)
+
+        def heading(text, row):
+            tk.Label(dialog, text=text, bg="#1e1e2e", fg="#cdd6f4", anchor="w").grid(
+                row=row, columnspan=2, sticky="ew", pady=(0, 5))
+
+        heading("Enter a reference, e.g. John 3:16 or Psalm 23:1-3", 0)
+        self.entry = tk.Entry(dialog, bg="#313244", fg="white", insertbackground="white",
+                              relief="flat", font=("Sans", 11))
+        self.entry.grid(row=1, column=0, sticky="nsew", padx=(0, 8), ipady=5)
+        self.entry.bind("<Return>", lambda event: self.lookup())
+        self.show_button = button("Show", self.lookup)
+        self.show_button.configure(bg="#89b4fa", fg="#1e1e2e")
+        self.show_button.grid(row=1, column=1, sticky="ew")
+        self.status = tk.Label(dialog, bg="#1e1e2e", fg="#fab387", anchor="w")
+        self.status.grid(row=2, columnspan=2, sticky="ew", pady=5)
+
+        heading("Available offline", 3)
+        for row, (ref, text) in enumerate(OFFLINE_VERSES, start=4):
+            verse = f'"{text}"\n— {ref}'
+            button(ref, lambda value=verse: self.select_verse(value)).grid(
+                row=row, columnspan=2, sticky="ew", pady=2)
+        button("Random verse", self.refresh_verse).grid(column=0, sticky="w", pady=(12, 0))
+        button("Cancel", self.close_picker).grid(row=4 + len(OFFLINE_VERSES), column=1,
+                                                sticky="e", pady=(12, 0))
+        dialog.columnconfigure(0, weight=1)
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + self.width - dialog.winfo_reqwidth()
+        y = min(self.root.winfo_rooty(), dialog.winfo_screenheight() - dialog.winfo_reqheight() - 50)
+        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self.entry.focus_force()
+
+    def close_picker(self):
+        if self.picker is not None:
+            self.pending = None
+            self.picker.destroy()
+            self.picker = None
+
+    def lookup(self):
+        if self.show_button["state"] == "disabled":
+            return
+        reference = " ".join(self.entry.get().split()).replace("–", "-")
+        if not re.fullmatch(r"[1-3]?\s*[A-Za-z. ]+\s+\d+:\d+(?:-\d+)?", reference):
+            self.status.config(text="Use a reference like John 3:16 or John 3:16-17.")
+            return
+        self.status.config(text="Looking up verse…")
+        self.show_button.config(state="disabled")
+        self.entry.config(state="readonly")
+        self._request_verse(reference)
+
+    def select_verse(self, verse):
+        self.close_picker()
+        self.pinned = True
+        self.label.config(text=verse)
+        self._fit_window()
+
     def refresh_verse(self):
+        self.close_picker()
+        self.pinned = False
         self.label.config(text=offline_verse(self.label.cget("text")))
         self._fit_window()
-        if self.fetching:
-            return
-        self.fetching = True
-        Thread(target=self._fetch_verse, daemon=True).start()
-        self.root.after(50, self._check_result)
+        if self.pending is None:
+            self._request_verse()
 
-    def _fetch_verse(self):
+    def _request_verse(self, reference=""):
+        # A new lookup supersedes older requests, even if they finish later.
+        results = self.pending = SimpleQueue()
+        Thread(target=self._fetch_verse, args=(results, reference), daemon=True).start()
+        self.root.after(50, self._check_result, results, reference)
+
+    @staticmethod
+    def _fetch_verse(results, reference):
         # Only the main thread may touch Tk, even when closing during a fetch.
         verse = None
         try:
-            verse = get_verse()
+            verse = get_verse(reference)
         finally:
-            self.results.put(verse)
+            results.put(verse)
 
-    def _check_result(self):
-        try:
-            verse = self.results.get_nowait()
-        except Empty:
-            self.root.after(50, self._check_result)
+    def _check_result(self, results, reference):
+        if results is not self.pending:
             return
-        self.fetching = False
-        if verse:
+        try:
+            verse = results.get_nowait()
+        except Empty:
+            self.root.after(50, self._check_result, results, reference)
+            return
+        self.pending = None
+        if reference:
+            if verse:
+                self.select_verse(verse)
+                return
+            self.status.config(text="Check the reference or your internet connection.")
+            self.show_button.config(state="normal")
+            self.entry.config(state="normal")
+            self.entry.focus_set()
+        elif verse:
             self.label.config(text=verse)
             self._fit_window()
 
     def auto_refresh(self):
-        self.refresh_verse()
+        if not self.pinned and self.picker is None:
+            self.refresh_verse()
         self.root.after(3600000, self.auto_refresh)
 
     def run(self):
