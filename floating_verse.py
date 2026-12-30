@@ -1,6 +1,14 @@
+import json
 import random
 import tkinter as tk
+import urllib.request
+from http.client import HTTPException
+from queue import Empty, SimpleQueue
+from threading import Thread
 
+VERSE_URL = "https://bible-api.com/data/web/random"
+
+# Fallback offline verses in case there is no internet connection
 OFFLINE_VERSES = [
     ("Philippians 4:13", "I can do all things through Christ who strengthens me."),
     ("Proverbs 3:5-6", "Trust in the Lord with all your heart and lean not on your own understanding."),
@@ -13,6 +21,20 @@ OFFLINE_VERSES = [
 def offline_verse(current=""):
     choices = [f'"{text}"\n— {ref}' for ref, text in OFFLINE_VERSES]
     return random.choice([verse for verse in choices if verse != current] or choices)
+
+
+def get_verse():
+    try:
+        with urllib.request.urlopen(VERSE_URL, timeout=4) as response:
+            verse = json.load(response)["random_verse"]
+        book = verse["book"].strip()
+        text = " ".join(verse["text"].split())
+        chapter, number = int(verse["chapter"]), int(verse["verse"])
+        if book and text and chapter > 0 and number > 0:
+            return f'"{text}"\n— {book} {chapter}:{number}'
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        # Leave the local verse visible if the service is unreachable or malformed.
+        return None
 
 
 class FloatingVerse:
@@ -59,6 +81,8 @@ class FloatingVerse:
         )
         self.close_button.place(relx=1, x=-3, y=3, anchor="ne", width=24, height=24)
 
+        self.results = SimpleQueue()
+        self.fetching = False
         self.refresh_verse()
 
         # Mouse interactions: Left-drag to move, Right-click for new verse, Double-click to close
@@ -87,6 +111,30 @@ class FloatingVerse:
     def refresh_verse(self):
         self.label.config(text=offline_verse(self.label.cget("text")))
         self._fit_window()
+        if self.fetching:
+            return
+        self.fetching = True
+        Thread(target=self._fetch_verse, daemon=True).start()
+        self.root.after(50, self._check_result)
+
+    def _fetch_verse(self):
+        # Only the main thread may touch Tk, even when closing during a fetch.
+        verse = None
+        try:
+            verse = get_verse()
+        finally:
+            self.results.put(verse)
+
+    def _check_result(self):
+        try:
+            verse = self.results.get_nowait()
+        except Empty:
+            self.root.after(50, self._check_result)
+            return
+        self.fetching = False
+        if verse:
+            self.label.config(text=verse)
+            self._fit_window()
 
     def auto_refresh(self):
         self.refresh_verse()
