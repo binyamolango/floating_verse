@@ -49,11 +49,12 @@ def get_verse(reference=""):
 
 
 class FloatingVerse:
-    DEFAULT_WIDTH = 340
-    DEFAULT_HEIGHT = 130
-    DEFAULT_FONT_SIZE = 10
+    DEFAULT_WIDTH = 560
+    DEFAULT_HEIGHT = 220
+    DEFAULT_FONT_SIZE = 18
     TEXT_MARGINS = (22, 30)
-    FOOTER_HEIGHT = 28
+    PICKER_FONT = ("Sans", 13)
+    PICKER_GAP = 12
 
     def __init__(self):
         self.root = tk.Tk()
@@ -84,14 +85,15 @@ class FloatingVerse:
             padx=0,
             pady=10
         )
-        self.label.pack(fill="both", expand=True, padx=self.TEXT_MARGINS,
-                        pady=(0, self.FOOTER_HEIGHT))
         self.choose_button = tk.Button(
             self.root, text="Choose verse", command=self.open_picker, cursor="hand2",
-            font=("Sans", 9), relief="flat", borderwidth=0, highlightthickness=0,
+            font=("Sans", 11), relief="flat", borderwidth=0, highlightthickness=0,
             bg="#1e1e2e", fg="#89b4fa", activebackground="#313244", activeforeground="#cdd6f4",
         )
-        self.choose_button.place(relx=0.5, rely=1, anchor="s", y=-3, height=25)
+        self.footer_height = self.choose_button.winfo_reqheight() + 6
+        self.choose_button.place(relx=0.5, rely=1, anchor="s", y=-3)
+        self.label.pack(fill="both", expand=True, padx=self.TEXT_MARGINS,
+                        pady=(0, self.footer_height))
 
         self.close_button = tk.Button(
             self.root, text="×", command=self.root.destroy, cursor="hand2",
@@ -116,6 +118,7 @@ class FloatingVerse:
             grip.bind("<B1-Motion>", self.do_resize)
 
         self.picker = None
+        self.root.bind("<Configure>", self._position_picker)
         self.pinned = False
         self.pending = None
         self.refresh_verse()
@@ -147,7 +150,8 @@ class FloatingVerse:
     def do_resize(self, event):
         start_x, start_y, window_x, width, height = self.resize_origin
         dx = event.x_root - start_x
-        self.width = max(200, width + (-dx if self.resize_left else dx))
+        min_width = max(200, self.choose_button.winfo_reqwidth() + 44)
+        self.width = max(min_width, width + (-dx if self.resize_left else dx))
         self.height = max(80, height + event.y_root - start_y)
         # Doubling both dimensions doubles the font; either axis can resize it.
         scale = sqrt((self.width / self.DEFAULT_WIDTH) * (self.height / self.DEFAULT_HEIGHT))
@@ -158,56 +162,86 @@ class FloatingVerse:
 
     def _fit_window(self, position=""):
         # Keep the chosen size, growing vertically only when the verse needs it.
-        height = max(self.height, self.label.winfo_reqheight() + self.FOOTER_HEIGHT)
+        height = max(self.height, self.label.winfo_reqheight() + self.footer_height)
         self.root.geometry(f"{self.width}x{height}{position}")
+
+    def _position_picker(self, event=None):
+        dialog = self.picker
+        if dialog is None or (event is not None and event.widget is not self.root):
+            return
+        gap = self.PICKER_GAP
+        width, height = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
+        screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        left, top = self.root.winfo_rootx(), self.root.winfo_rooty()
+        right = left + self.root.winfo_width()
+        x = right - width
+        y = top + self.root.winfo_height() + gap
+        if y + height > screen_h:
+            if top >= height + gap:
+                y = top - height - gap
+            else:
+                # When neither vertical side fits, keep the controls beside the verse.
+                x = left - width - gap if left >= width + gap else right + gap
+                y = top
+        x = max(0, min(x, screen_w - width))
+        y = max(0, min(y, screen_h - height))
+        dialog.geometry(f"+{x}+{y}")
 
     def open_picker(self):
         if self.picker is not None:
+            self._position_picker()
             self.picker.lift()
-            self.entry.focus_set()
+            self.entry.focus_force()
             return
 
         dialog = self.picker = tk.Toplevel(self.root)
+        dialog.withdraw()
         dialog.title("Choose a verse")
+        # Match the borderless widget so the window manager won't recenter the picker.
+        dialog.overrideredirect(True)
         dialog.attributes("-topmost", True)
-        dialog.resizable(False, False)
-        dialog.configure(bg="#1e1e2e", padx=16, pady=14)
+        dialog.configure(bg="#1e1e2e", padx=22, pady=18, highlightthickness=1,
+                         highlightbackground="#585b70", highlightcolor="#89b4fa")
         dialog.protocol("WM_DELETE_WINDOW", self.close_picker)
         dialog.bind("<Escape>", lambda event: self.close_picker())
 
         def button(text, command):
-            return tk.Button(dialog, text=text, command=command, cursor="hand2",
+            return tk.Button(dialog, text=text, command=command, cursor="hand2", font=self.PICKER_FONT,
                              bg="#313244", fg="#cdd6f4", activebackground="#45475a",
-                             activeforeground="white", relief="flat", padx=10, pady=4)
+                             activeforeground="white", relief="flat", padx=14, pady=7)
 
         def heading(text, row):
-            tk.Label(dialog, text=text, bg="#1e1e2e", fg="#cdd6f4", anchor="w").grid(
+            tk.Label(dialog, text=text, font=self.PICKER_FONT, bg="#1e1e2e", fg="#cdd6f4", anchor="w").grid(
                 row=row, columnspan=2, sticky="ew", pady=(0, 5))
 
-        heading("Enter a reference, e.g. John 3:16 or Psalm 23:1-3", 0)
+        tk.Label(dialog, text="Choose a verse", font=("Sans", 15, "bold"),
+                 bg="#1e1e2e", fg="#cdd6f4").grid(row=0, column=0, sticky="w")
+        button("×", self.close_picker).grid(row=0, column=1, sticky="e")
+        dialog.grid_rowconfigure(0, pad=10)
+        heading("Enter a reference, e.g. John 3:16 or Psalm 23:1-3", 1)
         self.entry = tk.Entry(dialog, bg="#313244", fg="white", insertbackground="white",
-                              relief="flat", font=("Sans", 11))
-        self.entry.grid(row=1, column=0, sticky="nsew", padx=(0, 8), ipady=5)
+                              readonlybackground="#313244", relief="flat", font=("Sans", 14))
+        self.entry.grid(row=2, column=0, sticky="nsew", padx=(0, 8), ipady=5)
         self.entry.bind("<Return>", lambda event: self.lookup())
         self.show_button = button("Show", self.lookup)
         self.show_button.configure(bg="#89b4fa", fg="#1e1e2e")
-        self.show_button.grid(row=1, column=1, sticky="ew")
-        self.status = tk.Label(dialog, bg="#1e1e2e", fg="#fab387", anchor="w")
-        self.status.grid(row=2, columnspan=2, sticky="ew", pady=5)
+        self.show_button.grid(row=2, column=1, sticky="ew")
+        self.status = tk.Label(dialog, font=("Sans", 11), bg="#1e1e2e", fg="#fab387", anchor="w")
+        self.status.grid(row=3, columnspan=2, sticky="ew", pady=5)
 
-        heading("Available offline", 3)
-        for row, (ref, text) in enumerate(OFFLINE_VERSES, start=4):
+        heading("Available offline", 4)
+        for row, (ref, text) in enumerate(OFFLINE_VERSES, start=5):
             verse = f'"{text}"\n— {ref}'
             button(ref, lambda value=verse: self.select_verse(value)).grid(
                 row=row, columnspan=2, sticky="ew", pady=2)
         button("Random verse", self.refresh_verse).grid(column=0, sticky="w", pady=(12, 0))
-        button("Cancel", self.close_picker).grid(row=4 + len(OFFLINE_VERSES), column=1,
+        button("Cancel", self.close_picker).grid(row=5 + len(OFFLINE_VERSES), column=1,
                                                 sticky="e", pady=(12, 0))
-        dialog.columnconfigure(0, weight=1)
+        dialog.columnconfigure(0, weight=1, minsize=400)
         dialog.update_idletasks()
-        x = self.root.winfo_rootx() + self.width - dialog.winfo_reqwidth()
-        y = min(self.root.winfo_rooty(), dialog.winfo_screenheight() - dialog.winfo_reqheight() - 50)
-        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self._position_picker()
+        dialog.deiconify()
+        dialog.lift()
         self.entry.focus_force()
 
     def close_picker(self):
